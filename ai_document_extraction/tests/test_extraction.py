@@ -320,3 +320,19 @@ class TestAiDocumentExtraction(AccountTestInvoicingCommon):
         empty_att = self.env["ir.attachment"].new({"name": "empty.png"})
         with self.assertRaises(UserError):
             move_with_att._ai_prepare_attachments(empty_att)
+
+    def test_max_pages_caps_rendered_pdf_pages(self):
+        move = self.env["account.move"].create({"move_type": "in_invoice"})
+        att = self.env["ir.attachment"].new(
+            {"name": "multi.pdf", "raw": b"%PDF-1.4 fake", "mimetype": "application/pdf"}
+        )
+        page = Image.new("RGB", (20, 20))
+        target = "odoo.addons.ai_document_extraction.models.account_move.convert_from_bytes"
+        param = self.env["ir.config_parameter"].sudo()
+        with patch(target, return_value=[page, page]) as render:
+            param.set_param("ai_document_extraction.max_pages", "2")
+            self.assertEqual(len(move._ai_prepare_attachments(att)), 2)
+            self.assertEqual(render.call_args.kwargs["last_page"], 2)
+            param.set_param("ai_document_extraction.max_pages", "nope")
+            move._ai_prepare_attachments(att)
+            self.assertIsNone(render.call_args.kwargs["last_page"])

@@ -209,14 +209,22 @@ class AccountMove(models.Model):
         return buffer.getvalue()
 
     def _ai_prepare_attachments(self, attachment):
-        """Render all PDF pages or image into resized PNG ir.attachment records."""
+        """Render the PDF pages (or the image) into resized PNG ir.attachment records.
+
+        System parameter ``ai_document_extraction.max_pages`` caps how many PDF
+        pages are sent (0 or unset: all). Vision servers often limit the images
+        per prompt (vLLM ``--limit-mm-per-prompt``); the first pages carry the
+        invoice header and totals.
+        """
         self.ensure_one()
         data = attachment.with_context(bin_size=False).raw
         if not data:
             raise UserError(self.env._("The attachment is empty."))
         extension = self._ai_file_extension(attachment.name)
         if extension == "pdf" or (attachment.mimetype and "pdf" in attachment.mimetype):
-            images = convert_from_bytes(data, dpi=200)
+            images = convert_from_bytes(
+                data, dpi=200, last_page=self._ai_max_pages() or None
+            )
             if not images:
                 raise UserError(self.env._("The PDF could not be rendered."))
         else:
@@ -234,6 +242,17 @@ class AccountMove(models.Model):
                 }
             )
         return prepared
+
+    def _ai_max_pages(self):
+        value = (
+            self.env["ir.config_parameter"]
+            .sudo()
+            .get_param("ai_document_extraction.max_pages", "0")
+        )
+        try:
+            return max(int(value), 0)
+        except (TypeError, ValueError):
+            return 0
 
     def _ai_extract_data(self, connection, prepared_attachments):
         """Run the vision LLM and parse the result, retrying once on failure."""

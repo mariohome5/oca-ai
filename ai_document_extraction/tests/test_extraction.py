@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
+from odoo import Command
 from odoo.exceptions import UserError
 from odoo.orm.model_classes import add_to_registry
 from odoo.tests import tagged
@@ -324,10 +325,16 @@ class TestAiDocumentExtraction(AccountTestInvoicingCommon):
     def test_max_pages_caps_rendered_pdf_pages(self):
         move = self.env["account.move"].create({"move_type": "in_invoice"})
         att = self.env["ir.attachment"].new(
-            {"name": "multi.pdf", "raw": b"%PDF-1.4 fake", "mimetype": "application/pdf"}
+            {
+                "name": "multi.pdf",
+                "raw": b"%PDF-1.4 fake",
+                "mimetype": "application/pdf",
+            }
         )
         page = Image.new("RGB", (20, 20))
-        target = "odoo.addons.ai_document_extraction.models.account_move.convert_from_bytes"
+        target = (
+            "odoo.addons.ai_document_extraction.models.account_move.convert_from_bytes"
+        )
         param = self.env["ir.config_parameter"].sudo()
         with patch(target, return_value=[page, page]) as render:
             param.set_param("ai_document_extraction.max_pages", "2")
@@ -336,3 +343,157 @@ class TestAiDocumentExtraction(AccountTestInvoicingCommon):
             param.set_param("ai_document_extraction.max_pages", "nope")
             move._ai_prepare_attachments(att)
             self.assertIsNone(render.call_args.kwargs["last_page"])
+
+    # --- Lines vs document totals: re-read, adjustment line, posting block ---
+
+    def _bill_response(self, lines, untaxed, tax, total):
+        return json.dumps(
+            {
+                "partner_name": "Acme Industrial Supplies GmbH",
+                "invoice_number": "UTIL-1",
+                "payment_reference": None,
+                "invoice_date": "2026-05-15",
+                "amount_untaxed": untaxed,
+                "amount_tax": tax,
+                "amount_total": total,
+                "currency": self.env.company.currency_id.name,
+                "description": "Electricity bill",
+                "lines": [
+                    {"name": name, "quantity": 1, "price_unit": price, "tax_rate": rate}
+                    for name, price, rate in lines
+                ],
+            }
+        )
+
+    def _extract(self, *responses):
+        self.env.company.ai_extraction_connection_id = self.connection
+        FakeExtractionClient.response_queue = list(responses)
+        move, _attachment = self._create_draft_bill()
+        move.action_extract_with_ai()
+        self.assertEqual(move.ai_extraction_state, "done")
+        return move
+
+    def _last_report(self, move):
+        return move.message_ids.filtered(
+            lambda message: "AI extraction completed" in (message.body or "")
+        )[:1].body
+
+    def test_reread_fixes_double_counted_lines(self):
+        """An informative row counted as a line triggers one re-read that fixes it."""
+        wrong = self._bill_response(
+            [
+                ("Energy", 60.0, 20.0),
+                ("Power", 40.0, 20.0),
+                ("Tolls included", 30.0, 20.0),
+            ],
+            100.0,
+            20.0,
+            120.0,
+        )
+        right = self._bill_response(
+            [("Energy", 60.0, 20.0), ("Power", 40.0, 20.0)], 100.0, 20.0, 120.0
+        )
+        move = self._extract(wrong, right)
+        prompt = FakeExtractionClient.last_messages[-1]["content"]
+        self.assertIn("Your previous answer was", prompt)
+        self.assertIn("The lines add up to 130.00 but amount_untaxed is 100.00", prompt)
+        self.assertEqual(len(move.invoice_line_ids), 2)
+        self.assertAlmostEqual(move.amount_untaxed, 100.0)
+        self.assertAlmostEqual(move.amount_tax, 20.0)
+        self.assertFalse(move.ai_adjustment_pending)
+        self.assertFalse(move.ai_adjustment_amount)
+        self.assertIn("Re-read requested", self._last_report(move))
+        self.assertTrue(json.loads(move.ai_raw_extraction)["ai_check"]["reread_used"])
+
+    def test_unresolved_lines_get_adjustment_and_block_posting(self):
+        """Lines are kept, an adjustment line closes the gap and blocks posting."""
+        adjustment_account = self.company_data["default_account_expense"].copy(
+            {"code": "555000", "name": "Pending AI adjustments"}
+        )
+        self.env.company.ai_extraction_adjustment_account_id = adjustment_account
+        wrong = self._bill_response(
+            [
+                ("Energy", 60.0, 20.0),
+                ("Power", 40.0, 20.0),
+                ("Tolls included", 30.0, 20.0),
+            ],
+            100.0,
+            20.0,
+            120.0,
+        )
+        move = self._extract(wrong, wrong)
+        regular = move.invoice_line_ids.filtered(
+            lambda line: not line.ai_extraction_adjustment
+        )
+        adjustment = move.invoice_line_ids - regular
+        self.assertEqual(len(regular), 3)
+        self.assertEqual(len(adjustment), 1)
+        self.assertAlmostEqual(adjustment.price_subtotal, -30.0)
+        self.assertEqual(adjustment.account_id, adjustment_account)
+        self.assertIn(self.tax_20, adjustment.tax_ids)
+        self.assertAlmostEqual(move.amount_untaxed, 100.0)
+        self.assertAlmostEqual(move.amount_tax, 20.0)
+        self.assertAlmostEqual(move.amount_total, 120.0)
+        self.assertTrue(move.ai_adjustment_pending)
+        self.assertIn("Adjustment line created", self._last_report(move))
+        with self.assertRaises(UserError):
+            move.action_post()
+        tolls = regular.filtered(lambda line: line.name == "Tolls included")
+        move.write(
+            {
+                "invoice_line_ids": [
+                    Command.update(tolls.id, {"price_unit": 0.0}),
+                    Command.update(adjustment.id, {"price_unit": 0.0}),
+                ]
+            }
+        )
+        self.assertFalse(move.ai_adjustment_pending)
+        move.action_post()
+        self.assertEqual(move.state, "posted")
+        self.assertTrue(
+            move.message_ids.filtered(
+                lambda message: "resolved by" in (message.body or "")
+            )
+        )
+
+    def test_wrong_tax_split_gets_two_adjustment_lines(self):
+        """Base right but an out-of-VAT amount taxed: the VAT is split back."""
+        wrong = self._bill_response(
+            [("Energy", 75.0, 20.0), ("Deposit refund", 25.0, 20.0)],
+            100.0,
+            15.0,
+            115.0,
+        )
+        move = self._extract(wrong, wrong)
+        adjustments = move.invoice_line_ids.filtered("ai_extraction_adjustment")
+        self.assertEqual(len(adjustments), 2)
+        self.assertEqual(
+            sorted(round(line.price_subtotal, 2) for line in adjustments), [-25.0, 25.0]
+        )
+        taxed = adjustments.filtered(lambda line: line.price_subtotal < 0)
+        self.assertIn(self.tax_20, taxed.tax_ids)
+        self.assertFalse((adjustments - taxed).tax_ids)
+        self.assertAlmostEqual(move.amount_untaxed, 100.0)
+        self.assertAlmostEqual(move.amount_tax, 15.0)
+        self.assertTrue(move.ai_adjustment_pending)
+
+    def test_supplier_rounding_is_absorbed_without_reread(self):
+        """A one-cent supplier rounding goes to the largest line, no re-read."""
+        response = self._bill_response(
+            [
+                ("Energy", 4.22, 20.0),
+                ("Power", 3.23, 20.0),
+                ("Tax", 0.38, 20.0),
+                ("Meter", 0.75, 20.0),
+            ],
+            8.57,
+            1.71,
+            10.28,
+        )
+        move = self._extract(response, "must not be read")
+        self.assertEqual(FakeExtractionClient.response_queue, ["must not be read"])
+        self.assertEqual(len(move.invoice_line_ids), 4)
+        self.assertAlmostEqual(move.amount_untaxed, 8.57)
+        self.assertFalse(move.invoice_line_ids.filtered("ai_extraction_adjustment"))
+        self.assertFalse(move.ai_adjustment_pending)
+        self.assertIn("Rounding absorbed", self._last_report(move))

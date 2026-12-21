@@ -28,6 +28,14 @@
                     >
                         <field name="ai_fuzzy_match_threshold" />
                     </setting>
+                    <setting
+                        id="ai_document_extraction_adjustment_account"
+                        string="Adjustment Account"
+                        company_dependent="1"
+                        help="Account of the adjustment line created when the lines read by the AI do not add up to the document totals. Posting is blocked until the adjustment is distributed."
+                    >
+                        <field name="ai_extraction_adjustment_account_id" />
+                    </setting>
                 </block>
             </xpath>
         </field>

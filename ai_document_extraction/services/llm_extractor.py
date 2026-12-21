@@ -62,6 +62,31 @@ _MODEL_NAMES = {
 }
 
 
+#: Lines feed the accounting entry, so they must add up to the printed totals.
+#: Measured on Spanish utility bills: without these rules the model also emitted
+#: informative breakdowns ("peajes y cargos" already included in the energy and
+#: power prices) as lines, and the lines exceeded the taxable base.
+LINE_RULES = (
+    "Rules for lines (they feed the accounting, so they must add up):\n"
+    "- A line is an amount that is CHARGED and forms part of the taxable base: "
+    "goods, services, energy, power, special taxes such as the electricity tax, "
+    "rentals, discounts and refunds (negative amounts).\n"
+    "- Do NOT output informative breakdowns of amounts already included in "
+    "another line (for example regulated tolls and charges shown as the part of "
+    "an energy or power price), cost distribution charts, percentages, "
+    "consumption history or subtotals such as 'total energy'.\n"
+    "- When the document shows both a summary and a detail, use the most "
+    "detailed level whose rows add up to the base without double counting.\n"
+    "- Use quantity 1 and price_unit = the amount printed in the amount column, "
+    "unless quantity x unit price equals that amount exactly.\n"
+    "- tax_rate is the VAT rate of that line; use 0 for amounts outside VAT "
+    "(for example a refunded deposit) and keep them as separate lines.\n"
+    "- Before answering, check that the sum of quantity x price_unit equals "
+    "amount_untaxed, that the VAT of the lines equals amount_tax and that "
+    "amount_untaxed + amount_tax equals amount_total. If not, fix the lines.\n"
+)
+
+
 def _build_user_prompt(available_taxes=None, available_currencies=None):
     tax_block = ""
     if available_taxes:
@@ -89,6 +114,7 @@ def _build_user_prompt(available_taxes=None, available_currencies=None):
         '"price_unit": <number or null>, "tax_rate": <number or null>}]}\n'
         f"{tax_block}"
         f"{currency_block}"
+        f"{LINE_RULES}"
         "Output ONLY the JSON object, with no markdown or extra text."
     )
 
@@ -192,4 +218,93 @@ def parse_and_validate(content, available_taxes=None, available_currencies=None)
         data,
         available_taxes=available_taxes,
         available_currencies=available_currencies,
+    )
+
+
+def _number(value):
+    """Coerce an extracted amount to float, or None if it is not numeric."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    try:
+        return float(str(value).replace(",", ".").strip())
+    except ValueError:
+        return None
+
+
+def _line_amounts(data):
+    """Yield ``(base, tax_rate)`` for every extracted line."""
+    for line in data.get("lines") or []:
+        if not isinstance(line, dict):
+            continue
+        quantity = _number(line.get("quantity"))
+        price_unit = _number(line.get("price_unit"))
+        if quantity is None and price_unit is None:
+            continue
+        base = (quantity if quantity else 1.0) * (price_unit or 0.0)
+        yield base, _number(line.get("tax_rate")) or 0.0
+
+
+def lines_base(data):
+    """Sum of quantity x price_unit over the extracted lines."""
+    return round(sum(base for base, _rate in _line_amounts(data)), 2)
+
+
+def lines_tax(data):
+    """VAT implied by the extracted lines and their tax_rate."""
+    return round(sum(base * rate / 100.0 for base, rate in _line_amounts(data)), 2)
+
+
+def consistency_issues(data, tolerance=0.02):
+    """Return the arithmetic checks the extraction fails, as readable sentences.
+
+    Lines are only checked when the model returned some: without lines the
+    taxable base is taken from ``amount_untaxed``.
+    """
+    issues = []
+    untaxed = _number(data.get("amount_untaxed"))
+    tax = _number(data.get("amount_tax"))
+    total = _number(data.get("amount_total"))
+    line_count = len(list(_line_amounts(data)))
+    if line_count:
+        line_tolerance = max(tolerance, 0.005 * line_count)
+        base = lines_base(data)
+        if untaxed is not None and abs(base - untaxed) > line_tolerance:
+            issues.append(
+                f"The lines add up to {base:.2f} but amount_untaxed is {untaxed:.2f}."
+            )
+        vat = lines_tax(data)
+        if tax is not None and abs(vat - tax) > line_tolerance:
+            issues.append(
+                f"The VAT of the lines (tax_rate) is {vat:.2f} but amount_tax is "
+                f"{tax:.2f}."
+            )
+    if None not in (untaxed, tax, total) and abs(untaxed + tax - total) > tolerance:
+        issues.append(
+            f"amount_untaxed + amount_tax = {untaxed + tax:.2f} but amount_total is "
+            f"{total:.2f}."
+        )
+    return issues
+
+
+def inconsistency(data):
+    """Size of the line mismatch, to pick the better of two extractions."""
+    untaxed = _number(data.get("amount_untaxed")) or 0.0
+    tax = _number(data.get("amount_tax")) or 0.0
+    if not list(_line_amounts(data)):
+        return 0.0
+    return abs(lines_base(data) - untaxed) + abs(lines_tax(data) - tax)
+
+
+def build_reread_prompt(prompt, previous_content, issues):
+    """Prompt for the single re-read: the previous answer plus what is wrong."""
+    return (
+        f"{prompt}\n\nYour previous answer was:\n{previous_content}\n\n"
+        "It is inconsistent:\n- "
+        + "\n- ".join(issues)
+        + "\nRe-read the document: remove informative rows already included in "
+        "other lines, add charged amounts you missed, use the right tax_rate for "
+        "each line (0 for amounts outside VAT) and return the corrected JSON "
+        "object only."
     )

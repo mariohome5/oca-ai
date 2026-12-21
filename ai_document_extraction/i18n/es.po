@@ -1,0 +1,214 @@
+# Translation of Odoo Server.
+# This file contains the translation of the following modules:
+# 	* ai_document_extraction
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Odoo Server 19.0\n"
+"Report-Msgid-Bugs-To: \n"
+"Language: es\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=n != 1;\n"
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "Review AI Extraction"
+msgstr "Revisar extracción IA"
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "The invoice lines match the document totals."
+msgstr "Las líneas de la factura cuadran con los totales del documento."
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "The document totals could not be read: review the invoice against the document before posting."
+msgstr "No se han podido leer los totales del documento: revise la factura contra el documento antes de contabilizar."
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "The AI lines do not add up to the document totals. The lines are kept and the difference is in the adjustment line(s). Posting is blocked until the adjustment is distributed among the lines (adjustment at 0 or deleted)."
+msgstr "Las líneas leídas por la IA no suman los totales del documento. Se conservan las líneas y la diferencia queda en la(s) línea(s) de ajuste. No se puede contabilizar hasta repartir el ajuste entre las líneas (ajuste a 0 o eliminado)."
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "The uploaded file is ready for AI extraction. Use 'Extract with AI' to fill the invoice."
+msgstr "El fichero subido está listo para la extracción con IA. Use «Extraer con IA» para rellenar la factura."
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "AI extraction is only available on draft moves."
+msgstr "La extracción con IA solo está disponible en asientos en borrador."
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "AI extraction is only available on invoices."
+msgstr "La extracción con IA solo está disponible en facturas."
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "Attach the invoice PDF or image to the chatter first."
+msgstr "Adjunte primero el PDF o la imagen de la factura en el chatter."
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "The attachment is empty."
+msgstr "El adjunto está vacío."
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "Document totals (untaxed / tax / total)"
+msgstr "Totales del documento (base / IVA / total)"
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "Lines read by the AI (count: untaxed / tax)"
+msgstr "Líneas leídas por la IA (número: base / IVA)"
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "re-read answer used"
+msgstr "se usa la respuesta de la relectura"
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "first answer kept"
+msgstr "se mantiene la primera respuesta"
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "re-read failed: %s"
+msgstr "la relectura ha fallado: %s"
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "The tax difference could not be matched with the available tax rates: review the taxes of the lines."
+msgstr "La diferencia de IVA no cuadra con los tipos de impuesto disponibles: revise los impuestos de las líneas."
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "AI extraction completed"
+msgstr "Extracción con IA completada"
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "%(move)s cannot be posted: the AI extraction adjustment (%(amount)s) is still pending. Distribute it among the invoice lines and leave the adjustment line at 0 or delete it."
+msgstr "%(move)s no se puede contabilizar: el ajuste de la extracción IA (%(amount)s) sigue pendiente. Repártalo entre las líneas de la factura y deje la línea de ajuste a 0 o elimínela."
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "AI extraction adjustment of %(amount).2f resolved by %(user)s before posting. Posted untaxed amount %(untaxed).2f, tax %(tax).2f (document: %(doc_untaxed).2f / %(doc_tax).2f)."
+msgstr "Ajuste de la extracción IA de %(amount).2f resuelto por %(user)s antes de contabilizar. Base contabilizada %(untaxed).2f, IVA %(tax).2f (documento: %(doc_untaxed).2f / %(doc_tax).2f)."
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "No AI Connection is configured for document extraction. Configure one on the journal or in Accounting Settings."
+msgstr "No hay ninguna conexión de IA configurada para la extracción de documentos. Configure una en el diario o en los ajustes de Contabilidad."
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "The PDF could not be rendered."
+msgstr "No se ha podido renderizar el PDF."
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "The invoice date could not be extracted; please review the draft before posting."
+msgstr "No se ha podido extraer la fecha de la factura; revise el borrador antes de contabilizar."
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "Re-read requested"
+msgstr "Relectura solicitada"
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "Rounding absorbed"
+msgstr "Redondeo absorbido"
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "%(amount).2f added to line '%(line)s'"
+msgstr "%(amount).2f añadido a la línea '%(line)s'"
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "Tax rounding difference"
+msgstr "Diferencia de redondeo del IVA"
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "%(amount).2f between the printed tax and the tax computed by Odoo; review the tax amount before posting."
+msgstr "%(amount).2f entre el IVA impreso y el calculado por Odoo; revise el importe del impuesto antes de contabilizar."
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "Adjustment line created"
+msgstr "Línea de ajuste creada"
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "%(amount).2f with tax %(taxes)s on account %(account)s"
+msgstr "%(amount).2f con impuesto %(taxes)s en la cuenta %(account)s"
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "Invoice in Odoo (untaxed / tax)"
+msgstr "Factura en Odoo (base / IVA)"
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "No invoice/receipt number found; payment reference was used."
+msgstr "No se ha encontrado número de factura o recibo; se ha usado la referencia de pago."
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "AI extraction failed: %s"
+msgstr "La extracción con IA ha fallado: %s"
+
+#. module: ai_document_extraction
+#: code:addons/ai_document_extraction/models/account_move.py:0
+msgid "AI extraction adjustment (to be distributed)"
+msgstr "Ajuste extracción IA (pendiente de repartir)"
+
+#. module: ai_document_extraction
+#: model:ir.model.fields,field_description:ai_document_extraction.field_account_move__ai_extracted_untaxed
+msgid "Extracted Untaxed Amount"
+msgstr "Base extraída"
+
+#. module: ai_document_extraction
+#: model:ir.model.fields,field_description:ai_document_extraction.field_account_move__ai_adjustment_amount
+msgid "AI Adjustment Created"
+msgstr "Ajuste IA creado"
+
+#. module: ai_document_extraction
+#: model:ir.model.fields,field_description:ai_document_extraction.field_account_move__ai_adjustment_pending
+msgid "AI Adjustment Pending"
+msgstr "Ajuste IA pendiente"
+
+#. module: ai_document_extraction
+#: model:ir.model.fields,field_description:ai_document_extraction.field_account_move_line__ai_extraction_adjustment
+msgid "AI Extraction Adjustment"
+msgstr "Ajuste de extracción IA"
+
+#. module: ai_document_extraction
+#: model:ir.model.fields,field_description:ai_document_extraction.field_res_company__ai_extraction_adjustment_account_id
+#: model:ir.model.fields,field_description:ai_document_extraction.field_res_config_settings__ai_extraction_adjustment_account_id
+msgid "AI Extraction Adjustment Account"
+msgstr "Cuenta de ajuste de la extracción IA"
+
+#. module: ai_document_extraction
+#: model_terms:ir.ui.view,arch_db:ai_document_extraction.res_config_settings_view_form_ai_extraction
+msgid "Adjustment Account"
+msgstr "Cuenta de ajuste"
+
+#. module: ai_document_extraction
+#: model_terms:ir.ui.view,arch_db:ai_document_extraction.res_config_settings_view_form_ai_extraction
+msgid "Account of the adjustment line created when the lines read by the AI do not add up to the document totals. Posting is blocked until the adjustment is distributed."
+msgstr "Cuenta de la línea de ajuste que se crea cuando las líneas leídas por la IA no suman los totales del documento. No se puede contabilizar hasta repartir el ajuste."
+
+#. module: ai_document_extraction
+#: model_terms:ir.ui.view,arch_db:ai_document_extraction.account_move_form_ai_extraction
+msgid "The lines read by the AI do not add up to the document totals. Distribute the AI extraction adjustment line among the invoice lines (leave it at 0 or delete it) before posting. Details in the chatter."
+msgstr "Las líneas leídas por la IA no suman los totales del documento. Reparta la línea «Ajuste extracción IA» entre las líneas de la factura (déjela a 0 o elimínela) antes de contabilizar. Detalle en el chatter."

@@ -4,7 +4,7 @@
 {
     "name": "AI Document Extraction",
     "summary": "Extract invoice data from PDFs and images using an AI connection",
-    "version": "19.0.1.0.0",
+    "version": "19.0.1.1.0",
     "category": "Accounting/Accounting",
     "website": "https://github.com/OCA/ai",
     "author": "VSL, Odoo Community Association (OCA)",

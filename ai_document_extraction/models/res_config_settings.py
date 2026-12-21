@@ -15,3 +15,7 @@ class ResConfigSettings(models.TransientModel):
         related="company_id.ai_fuzzy_match_threshold",
         readonly=False,
     )
+    ai_extraction_adjustment_account_id = fields.Many2one(
+        related="company_id.ai_extraction_adjustment_account_id",
+        readonly=False,
+    )

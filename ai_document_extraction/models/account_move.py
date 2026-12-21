@@ -8,11 +8,12 @@ import logging
 import os
 import re
 
+from markupsafe import Markup
 from pdf2image import convert_from_bytes
 from PIL import Image
 from rapidfuzz import fuzz
 
-from odoo import fields, models
+from odoo import Command, api, fields, models
 from odoo.exceptions import UserError
 
 from ..services import llm_extractor
@@ -20,6 +21,10 @@ from ..services import llm_extractor
 _logger = logging.getLogger(__name__)
 
 _IMAGE_EXTENSIONS = ("pdf", "png", "jpg", "jpeg", "gif", "bmp")
+
+#: Differences up to this amount between the lines and the printed totals are
+#: supplier rounding; larger ones get an adjustment line that blocks posting.
+_AI_ROUNDING_TOLERANCE = 0.02
 
 
 class AccountMove(models.Model):
@@ -51,6 +56,77 @@ class AccountMove(models.Model):
         copy=False,
         readonly=True,
     )
+    ai_extracted_untaxed = fields.Float(
+        string="Extracted Untaxed Amount",
+        copy=False,
+        readonly=True,
+    )
+    ai_adjustment_amount = fields.Float(
+        string="AI Adjustment Created",
+        copy=False,
+        readonly=True,
+        help="Untaxed amount (in absolute value) of the adjustment line(s) "
+        "created by the AI extraction so that the invoice matches the printed "
+        "totals.",
+    )
+    ai_adjustment_pending = fields.Boolean(
+        string="AI Adjustment Pending",
+        compute="_compute_ai_adjustment_pending",
+        help="An AI extraction adjustment line still has an amount: the invoice "
+        "cannot be posted until it is distributed among the lines.",
+    )
+
+    @api.depends(
+        "invoice_line_ids.ai_extraction_adjustment",
+        "invoice_line_ids.price_subtotal",
+    )
+    def _compute_ai_adjustment_pending(self):
+        for move in self:
+            move.ai_adjustment_pending = bool(move._ai_pending_adjustment_lines())
+
+    def _ai_pending_adjustment_lines(self):
+        self.ensure_one()
+        return self.invoice_line_ids.filtered(
+            lambda line: (
+                line.ai_extraction_adjustment
+                and not self.currency_id.is_zero(line.price_subtotal)
+            )
+        )
+
+    def _post(self, soft=True):
+        for move in self:
+            pending = move._ai_pending_adjustment_lines()
+            if pending:
+                raise UserError(
+                    self.env._(
+                        "%(move)s cannot be posted: the AI extraction adjustment "
+                        "(%(amount)s) is still pending. Distribute it among the "
+                        "invoice lines and leave the adjustment line at 0 or "
+                        "delete it.",
+                        move=move.display_name,
+                        amount=", ".join(
+                            f"{amount:.2f}"
+                            for amount in pending.mapped("price_subtotal")
+                        ),
+                    )
+                )
+        to_log = self.filtered("ai_adjustment_amount")
+        posted = super()._post(soft=soft)
+        for move in to_log & posted:
+            move.message_post(
+                body=self.env._(
+                    "AI extraction adjustment of %(amount).2f resolved by "
+                    "%(user)s before posting. Posted untaxed amount %(untaxed).2f, "
+                    "tax %(tax).2f (document: %(doc_untaxed).2f / %(doc_tax).2f).",
+                    amount=move.ai_adjustment_amount,
+                    user=self.env.user.name,
+                    untaxed=move.amount_untaxed,
+                    tax=move.amount_tax,
+                    doc_untaxed=move.ai_extracted_untaxed,
+                    doc_tax=move.ai_extracted_tax,
+                )
+            )
+        return posted
 
     def _ai_connection(self, raise_if_missing=True):
         self.ensure_one()
@@ -254,13 +330,15 @@ class AccountMove(models.Model):
         except (TypeError, ValueError):
             return 0
 
-    def _ai_extract_data(self, connection, prepared_attachments):
-        """Run the vision LLM and parse the result, retrying once on failure."""
-        prompt = llm_extractor._build_user_prompt(
-            self._ai_available_taxes(), self._ai_available_currencies()
-        )
+    def _ai_run_extraction(self, connection, prompt, prepared_attachments, attempts):
+        """Call the vision LLM and parse its JSON, retrying on unparsable output.
+
+        Returns ``(data, raw_content)``.
+        """
+        taxes = self._ai_available_taxes()
+        currencies = self._ai_available_currencies()
         last_error = None
-        for _attempt in range(2):
+        for _attempt in range(attempts):
             try:
                 content = connection._run(
                     prompt=prompt,
@@ -268,14 +346,58 @@ class AccountMove(models.Model):
                     record=self,
                     attachments=prepared_attachments,
                 )[0]
-                return llm_extractor.parse_and_validate(
+                data = llm_extractor.parse_and_validate(
                     content,
-                    available_taxes=self._ai_available_taxes(),
-                    available_currencies=self._ai_available_currencies(),
+                    available_taxes=taxes,
+                    available_currencies=currencies,
                 )
+                return data, content
             except ValueError as error:
                 last_error = error
         raise last_error
+
+    def _ai_extract_data(self, connection, prepared_attachments):
+        """Run the vision LLM; re-read once if the lines do not add up.
+
+        The arithmetic checks (lines vs ``amount_untaxed``, line VAT vs
+        ``amount_tax``, base + tax vs total) and the re-read outcome are stored
+        under ``ai_check`` so the chatter report can show them.
+        """
+        prompt = llm_extractor._build_user_prompt(
+            self._ai_available_taxes(), self._ai_available_currencies()
+        )
+        data, content = self._ai_run_extraction(
+            connection, prompt, prepared_attachments, attempts=2
+        )
+        issues = llm_extractor.consistency_issues(data, _AI_ROUNDING_TOLERANCE)
+        check = {
+            "issues": issues,
+            "reread": bool(issues),
+            "reread_issues": [],
+            "reread_error": None,
+            "reread_used": False,
+        }
+        if issues:
+            try:
+                reread, _content = self._ai_run_extraction(
+                    connection,
+                    llm_extractor.build_reread_prompt(prompt, content, issues),
+                    prepared_attachments,
+                    attempts=1,
+                )
+            except ValueError as error:
+                check["reread_error"] = str(error)
+            else:
+                check["reread_issues"] = llm_extractor.consistency_issues(
+                    reread, _AI_ROUNDING_TOLERANCE
+                )
+                if llm_extractor.inconsistency(reread) <= llm_extractor.inconsistency(
+                    data
+                ):
+                    data = reread
+                    check["reread_used"] = True
+        data["ai_check"] = check
+        return data
 
     def _match_partner(self, name, threshold):
         if not name:
@@ -454,9 +576,261 @@ class AccountMove(models.Model):
             untaxed = self._ai_to_float(data.get("amount_untaxed"))
             if untaxed and untaxed > 0:
                 self._ai_set_lines([{"name": description or "", "price_unit": untaxed}])
+        self.ai_extracted_untaxed = self._ai_to_float(data.get("amount_untaxed")) or 0.0
         self.ai_extracted_tax = self._ai_to_float(data.get("amount_tax")) or 0.0
         self.ai_extracted_total = self._ai_to_float(data.get("amount_total")) or 0.0
+        self.ai_adjustment_amount = 0.0
         return partner
+
+    def _ai_adjustment_account(self):
+        self.ensure_one()
+        return (
+            self.company_id.ai_extraction_adjustment_account_id
+            or self._ai_get_line_account()
+        )
+
+    def _ai_rate_candidates(self):
+        """``(rate, taxes)`` the adjustment may use: line taxes first, then the rest.
+
+        Rate 0 means "no tax", the same as a line extracted with tax_rate 0.
+        """
+        self.ensure_one()
+        candidates = {}
+        lines = self.invoice_line_ids.filtered(
+            lambda line: line.display_type == "product"
+        ).sorted(lambda line: -abs(line.price_subtotal))
+        for line in lines:
+            taxes = line.tax_ids.filtered(lambda tax: tax.amount_type == "percent")
+            candidates.setdefault(sum(taxes.mapped("amount")), taxes)
+        candidates.setdefault(0.0, self.env["account.tax"])
+        for tax in self._ai_available_taxes():
+            if tax["amount_type"] == "percent":
+                candidates.setdefault(
+                    float(tax["amount"]), self._ai_resolve_tax(tax_rate=tax["amount"])
+                )
+        return list(candidates.items())
+
+    def _ai_solve_adjustment(self, base_diff, tax_diff):
+        """Split the missing base/tax into at most two lines at existing rates.
+
+        Returns ``(adjustments, tax_solved)`` where adjustments is a list of
+        ``(untaxed_amount, taxes)``.
+        """
+        currency = self.currency_id
+        candidates = self._ai_rate_candidates()
+        if not currency.is_zero(base_diff):
+            for rate, taxes in candidates:
+                if abs(base_diff * rate / 100.0 - tax_diff) <= _AI_ROUNDING_TOLERANCE:
+                    return [(base_diff, taxes)], True
+        best = None
+        for rate_1, taxes_1 in candidates:
+            for rate_2, taxes_2 in candidates:
+                if rate_1 == rate_2:
+                    continue
+                amount_1 = currency.round(
+                    (100.0 * tax_diff - base_diff * rate_2) / (rate_1 - rate_2)
+                )
+                amount_2 = currency.round(base_diff - amount_1)
+                implied_tax = amount_1 * rate_1 / 100.0 + amount_2 * rate_2 / 100.0
+                if abs(implied_tax - tax_diff) > _AI_ROUNDING_TOLERANCE:
+                    continue
+                score = abs(amount_1) + abs(amount_2)
+                if best is None or score < best[0]:
+                    best = (score, [(amount_1, taxes_1), (amount_2, taxes_2)])
+        if best:
+            return [adj for adj in best[1] if not currency.is_zero(adj[0])], True
+        return [(base_diff, candidates[0][1])], False
+
+    def _ai_balance_with_document(self, data):
+        """Make the invoice match the printed base and VAT without dropping lines.
+
+        Supplier rounding (up to the tolerance) is absorbed in the largest line;
+        any larger gap becomes adjustment line(s) on the adjustment account,
+        which block posting until a user distributes them.
+        """
+        self.ensure_one()
+        currency = self.currency_id
+        doc_base = self._ai_to_float(data.get("amount_untaxed"))
+        doc_tax = self._ai_to_float(data.get("amount_tax"))
+        product_lines = self.invoice_line_ids.filtered(
+            lambda line: line.display_type == "product"
+        )
+        report = {
+            "doc_base": doc_base,
+            "doc_tax": doc_tax,
+            "doc_total": self._ai_to_float(data.get("amount_total")),
+            "line_count": len(product_lines),
+            "lines_base": self.amount_untaxed,
+            "lines_tax": self.amount_tax,
+            "rounding": 0.0,
+            "rounding_line": "",
+            "adjustments": [],
+            "tax_solved": True,
+            "status": "ok",
+        }
+        if doc_base is None or doc_tax is None:
+            report["status"] = "no_document_totals"
+            return report
+        base_diff = currency.round(doc_base - self.amount_untaxed)
+        if not currency.is_zero(base_diff) and abs(base_diff) <= _AI_ROUNDING_TOLERANCE:
+            target = product_lines.filtered(lambda line: line.quantity == 1.0).sorted(
+                lambda line: -abs(line.price_subtotal)
+            )[:1]
+            if target:
+                target.price_unit = currency.round(target.price_unit + base_diff)
+                report["rounding"] = base_diff
+                report["rounding_line"] = target.name or ""
+                base_diff = currency.round(doc_base - self.amount_untaxed)
+        tax_diff = currency.round(doc_tax - self.amount_tax)
+        if currency.is_zero(base_diff) and abs(tax_diff) <= _AI_ROUNDING_TOLERANCE:
+            report["tax_rounding"] = tax_diff
+        else:
+            adjustments, report["tax_solved"] = self._ai_solve_adjustment(
+                base_diff, tax_diff
+            )
+            account = self._ai_adjustment_account()
+            self.write(
+                {
+                    "invoice_line_ids": [
+                        Command.create(
+                            {
+                                "name": self.env._(
+                                    "AI extraction adjustment (to be distributed)"
+                                ),
+                                "account_id": account.id,
+                                "quantity": 1.0,
+                                "price_unit": amount,
+                                "tax_ids": [Command.set(taxes.ids)],
+                                "ai_extraction_adjustment": True,
+                            }
+                        )
+                        for amount, taxes in adjustments
+                    ]
+                }
+            )
+            self.ai_adjustment_amount = currency.round(
+                sum(abs(amount) for amount, _taxes in adjustments)
+            )
+            report["adjustments"] = [
+                (amount, ", ".join(taxes.mapped("name")) or "-", account.display_name)
+                for amount, taxes in adjustments
+            ]
+            report["status"] = "adjusted"
+        report["final_base"] = self.amount_untaxed
+        report["final_tax"] = self.amount_tax
+        return report
+
+    def _ai_extraction_report(self, connection, data, report):
+        """Chatter message documenting what the AI read and what was done."""
+        check = data.get("ai_check") or {}
+
+        def amount(value):
+            return "-" if value is None else f"{value:.2f}"
+
+        rows = [
+            (
+                self.env._("Document totals (untaxed / tax / total)"),
+                (
+                    f"{amount(report['doc_base'])} / {amount(report['doc_tax'])} / "
+                    f"{amount(report['doc_total'])}"
+                ),
+            ),
+            (
+                self.env._("Lines read by the AI (count: untaxed / tax)"),
+                (
+                    f"{report['line_count']}: {amount(report['lines_base'])} / "
+                    f"{amount(report['lines_tax'])}"
+                ),
+            ),
+        ]
+        if check.get("reread"):
+            outcome = (
+                self.env._("re-read answer used")
+                if check.get("reread_used")
+                else self.env._("first answer kept")
+            )
+            if check.get("reread_error"):
+                outcome = self.env._("re-read failed: %s", check["reread_error"])
+            rows.append(
+                (
+                    self.env._("Re-read requested"),
+                    Markup("<br/>").join(check.get("issues") or [])
+                    + Markup("<br/>")
+                    + outcome,
+                )
+            )
+        if report["rounding"]:
+            rows.append(
+                (
+                    self.env._("Rounding absorbed"),
+                    self.env._(
+                        "%(amount).2f added to line '%(line)s'",
+                        amount=report["rounding"],
+                        line=report["rounding_line"],
+                    ),
+                )
+            )
+        if report.get("tax_rounding"):
+            rows.append(
+                (
+                    self.env._("Tax rounding difference"),
+                    self.env._(
+                        "%(amount).2f between the printed tax and the tax computed "
+                        "by Odoo; review the tax amount before posting.",
+                        amount=report["tax_rounding"],
+                    ),
+                )
+            )
+        for adj_amount, taxes, account in report["adjustments"]:
+            rows.append(
+                (
+                    self.env._("Adjustment line created"),
+                    self.env._(
+                        "%(amount).2f with tax %(taxes)s on account %(account)s",
+                        amount=adj_amount,
+                        taxes=taxes,
+                        account=account,
+                    ),
+                )
+            )
+        if "final_base" in report:
+            rows.append(
+                (
+                    self.env._("Invoice in Odoo (untaxed / tax)"),
+                    f"{amount(report['final_base'])} / {amount(report['final_tax'])}",
+                )
+            )
+        conclusions = {
+            "ok": self.env._("The invoice lines match the document totals."),
+            "no_document_totals": self.env._(
+                "The document totals could not be read: review the invoice "
+                "against the document before posting."
+            ),
+            "adjusted": self.env._(
+                "The AI lines do not add up to the document totals. The lines "
+                "are kept and the difference is in the adjustment line(s). "
+                "Posting is blocked until the adjustment is distributed among "
+                "the lines (adjustment at 0 or deleted)."
+            ),
+        }
+        conclusion = conclusions[report["status"]]
+        if not report["tax_solved"]:
+            conclusion += " " + self.env._(
+                "The tax difference could not be matched with the available "
+                "tax rates: review the taxes of the lines."
+            )
+        table = Markup("").join(
+            Markup("<tr><td>%s</td><td>%s</td></tr>") % (label, value)
+            for label, value in rows
+        )
+        return Markup(
+            "<p><b>%s</b> (%s)</p><table class='table table-sm'>%s</table><p>%s</p>"
+        ) % (
+            self.env._("AI extraction completed"),
+            connection.display_name,
+            table,
+            conclusion,
+        )
 
     def _extract_with_ai(self, attachment, connection=None):
         self.ensure_one()
@@ -466,10 +840,11 @@ class AccountMove(models.Model):
             prepared = self._ai_prepare_attachments(attachment)
             data = self._ai_extract_data(connection, prepared)
             self._apply_extraction(data)
+            report = self._ai_balance_with_document(data)
             self.ai_raw_extraction = json.dumps(data, indent=2)
             self.ai_extraction_state = "done"
-            self.message_post(body=self.env._("AI extraction completed."))
-        except Exception as error:  # noqa: BLE001
+            self.message_post(body=self._ai_extraction_report(connection, data, report))
+        except Exception as error:
             self.ai_extraction_state = "error"
             _logger.warning(
                 "AI extraction failed for move %s: %s", self.id, error, exc_info=True
